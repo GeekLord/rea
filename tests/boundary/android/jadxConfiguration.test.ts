@@ -3,6 +3,7 @@ import { AnalysisSettings } from "../../../src/application/AnalysisSettings.js";
 import { JadxProvider } from "../../../src/android/JadxProvider.js";
 import { ProviderCleanupError } from "../../../src/domain/providerCleanupError.js";
 import { createInspectionResources } from "../../fixtures/inspectionResources.js";
+import { processHasStopped } from "../../support/process/observePosixProcess.js";
 import {
   chmod,
   mkdir,
@@ -21,6 +22,8 @@ import {
   validateJadxConfiguration,
 } from "../../../src/android/JadxConfiguration.js";
 import { AnalysisCapabilityUnavailableError } from "../../../src/domain/analysisErrorCore.js";
+import type { AnalysisError } from "../../../src/domain/analysisErrorBase.js";
+import { projectAnalysisError } from "../../../src/domain/analysisErrorProjection.js";
 import {
   LinuxOwnedProcessPrerequisiteError,
   systemProcessOwnershipHost,
@@ -433,6 +436,22 @@ const createFakeJdk = async (
   return javaHome;
 };
 
+test("keeps the JAR repair on an unconfigured analysis error", async () => {
+  const failure = await resolveJadxConfigurationInputs(
+    {},
+    "inspect_android_package",
+    HOST_PLATFORM,
+  ).catch((cause: unknown) => cause);
+  expect(failure).toBeInstanceOf(AnalysisCapabilityUnavailableError);
+  const projected = projectAnalysisError(failure as AnalysisError);
+  // The observation and the repair stay separate fields.
+  expect(projected.message).toContain("REA_JADX_MCP_JAR is not set.");
+  expect(projected.remediation.action).toContain(
+    "set REA_JADX_MCP_JAR to its absolute path",
+  );
+  expect(projected.remediation.action).not.toBe("REA_JADX_MCP_JAR is not set.");
+});
+
 it("tags unavailable diagnostics with the boundary failure kind", async () => {
   const availability = await inspectJadxAvailability({});
   expect(availability.status).toBe("unavailable");
@@ -531,26 +550,17 @@ fs.renameSync(ready + ".pending", ready);
       () => false,
     );
   let pid: number | undefined;
-  const absent = () => {
-    if (pid === undefined) return true;
-    try {
-      process.kill(pid, 0);
-      return false;
-    } catch (cause: unknown) {
-      if (cause instanceof Error && "code" in cause && cause.code === "ESRCH")
-        return true;
-      throw cause;
-    }
-  };
+  const absent = async () =>
+    pid === undefined ? true : processHasStopped(pid);
   try {
     await expect.poll(() => fileExists(ready)).toBe(true);
     pid = Number(await readFile(ready, "utf8"));
     caller.abort({ caller: "readiness cancellation" });
     const outcome = await pending;
     expect(outcome).toMatchObject({ error: { cause: caller.signal.reason } });
-    // A zero-signal observation is conservative under PID reuse and never
-    // grants cleanup authority; only the fixture's release file requests exit.
-    expect(absent()).toBe(true);
+    // Process observation never grants cleanup authority; only the fixture's
+    // release file requests exit.
+    expect(await absent()).toBe(true);
   } finally {
     caller.abort();
     await writeFile(release, "release");

@@ -4,11 +4,12 @@ import { SetupSkillInstallError, type SkillDestination } from "./SetupSkill.js";
 import type { LinuxPackageFamily } from "./HopperReleaseFeed.js";
 import {
   linuxHopperInstallDisclosure,
-  LINUX_HOPPER_SETUP_HOSTS,
+  unsupportedLinuxHopperSetupRemediation,
   type LinuxDistribution,
 } from "./LinuxHopper.js";
 import { macHopperInstallDisclosure } from "./MacHopper.js";
 import { macHopperUserApplicationPath } from "../hopperPaths/MacHopperPaths.js";
+import { unsupportedHopperHostAdvice } from "../hopperPaths/HopperLauncherDiscovery.js";
 import type {
   ClientConfigurationInspection,
   SetupAction,
@@ -198,7 +199,15 @@ export const planSetupActions = async (input: {
       clientsToConfigure: [],
       blocker: input.host.registrationCommandBlocker,
     };
-  const inspections = await inspectSelectedClients(input, selectedClients);
+  // Selecting both Windsurf and Devin grants one write to the Cortex row.
+  const registrationOwners = new Set<string>();
+  const writeClients = selectedClients.filter((client) => {
+    const owner = client.registrationOwner ?? client.name;
+    if (registrationOwners.has(owner)) return false;
+    registrationOwners.add(owner);
+    return true;
+  });
+  const inspections = await inspectSelectedClients(input, writeClients);
   if ("blocker" in inspections)
     return {
       plannedActions: [],
@@ -255,9 +264,7 @@ export const planSetupActions = async (input: {
   return {
     plannedActions,
     selectedClients,
-    clientsToConfigure: selectedClients.filter((client) =>
-      clientPlans.some(({ client: planned }) => planned.name === client.name),
-    ),
+    clientsToConfigure: clientPlans.map(({ client }) => client),
     ...(blocker === undefined ? {} : { blocker }),
   };
 };
@@ -322,7 +329,7 @@ const plannedClientWrites = (
       (installHopper && inspection.status === "already_current"))
       ? [
           {
-            client,
+            client: inspection.targetClient ?? client,
             operation:
               inspection.status === "already_current"
                 ? ("update" as const)
@@ -463,12 +470,13 @@ const hopperInstallEligibility = (
       ? { supported: true }
       : {
           supported: false,
-          remediation: `Automated Hopper setup requires ${LINUX_HOPPER_SETUP_HOSTS}; configure an existing supported provider instead.`,
+          remediation:
+            unsupportedLinuxHopperSetupRemediation(linuxDistribution),
         };
+  const advice = unsupportedHopperHostAdvice(platform);
   return {
     supported: false,
-    remediation:
-      "REA supports Hopper on macOS and selected x86_64 Linux distributions.",
+    remediation: `${advice.reason} Run rea setup without --install-hopper. ${advice.alternative}.`,
   };
 };
 

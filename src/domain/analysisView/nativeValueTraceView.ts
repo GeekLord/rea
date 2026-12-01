@@ -1,6 +1,7 @@
+import { viewParentIdentity } from "./viewParentIdentity.js";
 import { z } from "zod";
 import { nativeValueTraceSchema } from "../native/nativeValueTrace.js";
-import { err, ok } from "../result.js";
+import { ok } from "../result.js";
 import type { AnalysisViewParent } from "./analysisViewParent.js";
 import { createAnalysisViewResultReader } from "./analysisViewParent.js";
 import {
@@ -8,8 +9,9 @@ import {
   type AdmittedView,
   type SummaryAnalysisView,
 } from "./analysisViewShape.js";
-import { analysisViewInputError } from "./analysisViewErrors.js";
+import { invalidAnalysisView } from "./analysisViewErrors.js";
 import {
+  boundedViewLimitations,
   boundedViewMessages,
   completeWithinViewCoverage,
 } from "./analysisViewCoverage.js";
@@ -40,15 +42,8 @@ export const projectNativeValueTraceView = (
   view: AdmittedView,
 ) => {
   if (view.kind !== "summary")
-    return err(
-      analysisViewInputError([
-        {
-          path: ["view"],
-          reason: "invalid_value",
-          message:
-            "Native value trace Evidence supports the summary view; retrieve parent Evidence for graph nodes and edges.",
-        },
-      ]),
+    return invalidAnalysisView(
+      "Native value trace Evidence supports the summary view; retrieve parent Evidence for graph nodes and edges.",
     );
   assertOwnedView<SummaryAnalysisView>(view, "summary");
   const parsed = readTrace(parent);
@@ -57,9 +52,7 @@ export const projectNativeValueTraceView = (
   return ok({
     kind: "summary" as const,
     view,
-    parent_evidence_id: parent.evidenceId,
-    parent_operation: "trace_native_values" as const,
-    parent_digest: parent.evidenceId.slice(3),
+    ...viewParentIdentity(parent, "trace_native_values"),
     artifact: parent.artifact ?? null,
     summary: {
       seed: trace.seed,
@@ -78,11 +71,7 @@ export const projectNativeValueTraceView = (
       limitation_count: trace.limitations.length,
     },
     coverage: completeWithinViewCoverage(1),
-    limitations: boundedViewMessages(
-      [...parent.limitations, ...trace.limitations],
-      parent.evidenceId,
-      "limitations",
-    ),
+    limitations: boundedViewLimitations(parent, trace.limitations),
     unknowns: boundedViewMessages(
       trace.unknowns.map(
         ({ procedure, address, reason }) =>
